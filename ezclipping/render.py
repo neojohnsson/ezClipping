@@ -89,8 +89,8 @@ def filter_graph(box: Box, cam: Box | None = None) -> str:
     x, y, w, h = box
     if cam:
         cx, cy, cw, ch = cam
-        layout = (
-            f"[a]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
+        layout = (  # 4 px inside the cam: crop rounds to even rows, and OBS's cam edge can sit on a half pixel
+            f"[a]crop=iw*{cw}-8:ih*{ch}-8:iw*{cx}+4:ih*{cy}+4,"
             "scale=1080:608:force_original_aspect_ratio=increase,crop=1080:608[cam];"
             "[b]crop=ih*1080/1312:ih,scale=1080:1312[game];"
             "[cam][game]vstack,setsar=1[v];"

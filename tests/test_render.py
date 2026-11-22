@@ -162,6 +162,15 @@ class Preview(unittest.TestCase):
         self.assertTrue(near((540, 1594), (255, 255, 255)))  # health bar at 83%
         self.assertFalse(near((540, 1382), (255, 255, 255)))  # not at the blur layout's 72%
 
+    def test_cam_section_has_no_stripe_of_what_is_around_the_cam(self):
+        # OBS puts a cam at y 465.5 on rows 465-824: odd, and ffmpeg's crop rounds to even rows
+        shot = Image.new("RGB", (2560, 1440), (255, 0, 0))
+        ImageDraw.Draw(shot).rectangle([1920, 465, 2559, 824], fill=(0, 0, 255))
+        frame = render.preview(shot, box_for_res(2200, 1440), (0.75, 0.3233, 0.25, 0.25)).convert("RGB")
+        for y in (0, 1, 2, 605, 606, 607):
+            r, g, b = frame.getpixel((540, y))
+            self.assertTrue(r < 60 and b > 190, f"row {y} is {(r, g, b)}, not the cam's blue")
+
 
 class PauseResumeCancel(unittest.TestCase):
     def test_paused_render_makes_no_progress_then_finishes_after_resume(self):
