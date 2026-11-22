@@ -32,6 +32,7 @@ DEFAULTS = {
     "password": None,
     "game_res": [1920, 1080],  # in-game resolution, decides where the health bar is
     "box": None,  # calibrated health-bar box (fractions), overrides game_res
+    "cam": None,  # webcam box (fractions): cam on top instead of the blur. Hand-edited only, not in Settings
     "clip_key": None,  # Windows virtual-key code of the clip button, e.g. 5 = mouse back button
     "beep": True,  # short sound when a replay is saved
     "auto_replay_buffer": True,  # start OBS's replay buffer when we connect
@@ -51,6 +52,7 @@ CHECKS = {
     "game_res": lambda v: (isinstance(v, list) and len(v) == 2 and all(type(n) is int for n in v)
                            and valid_res(*v)),
     "box": lambda v: v is None or valid_box(v),
+    "cam": lambda v: v is None or valid_box(v),
     "clip_key": lambda v: v is None or (type(v) is int and v in hotkey.CAPTURABLE),  # never left/right mouse
     "beep": lambda v: isinstance(v, bool),
     "auto_replay_buffer": lambda v: isinstance(v, bool),
@@ -329,7 +331,7 @@ class App:
             return None
         log.info("Out of match: rendering %s", src.name)
         try:
-            job = render.start(src, clip_box(self.cfg))
+            job = render.start(src, clip_box(self.cfg), self.cfg["cam"])
         except (FileNotFoundError, RuntimeError) as e:  # ffmpeg missing or broken: not this clip's fault
             log.error("Couldn't start ffmpeg, trying again in %s s: %s", RETRY_AFTER, e)
             self.retry_at = time.monotonic() + RETRY_AFTER

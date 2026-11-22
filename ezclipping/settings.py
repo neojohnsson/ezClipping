@@ -250,7 +250,7 @@ class Settings:
         self.message("Making the preview...", HINT)
         self.root.update_idletasks()
         try:
-            frame = render.preview(shot, self.current_box())
+            frame = render.preview(shot, self.current_box(), self.app.cfg["cam"])
         except (subprocess.CalledProcessError, OSError) as e:
             self.message(f"Couldn't make the preview: {e}", ERROR)
             return

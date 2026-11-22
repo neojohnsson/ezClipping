@@ -145,6 +145,23 @@ class Preview(unittest.TestCase):
         self.assertTrue(all(abs(c - 255) < 70 for c in frame.getpixel((540, 1382))))  # health bar overlay
         self.assertTrue(all(abs(a - b) < 70 for a, b in zip(frame.getpixel((270, 960)), (255, 0, 0))))  # gameplay
 
+    def test_cam_layout_puts_cam_on_top_gameplay_below_bar_at_83_percent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            make_replay(Path(tmp), 2560, 1440, 0.1)
+            with Image.open(Path(tmp) / "src.png") as img:
+                shot = img.copy()
+        frame = render.preview(shot, box_for_res(2200, 1440), (0.75, 0.3, 0.25, 0.25)).convert("RGB")
+
+        def near(xy, color):
+            return all(abs(a - b) < 70 for a, b in zip(frame.getpixel(xy), color))
+
+        self.assertEqual(frame.size, (1080, 1920))
+        self.assertTrue(near((200, 300), (0, 0, 255)))  # cam box sits in the blue half: whole top is blue
+        self.assertTrue(near((200, 1000), (255, 0, 0)))  # gameplay below: left of center -> red
+        self.assertTrue(near((900, 1000), (0, 0, 255)))  # right of center -> blue
+        self.assertTrue(near((540, 1594), (255, 255, 255)))  # health bar at 83%
+        self.assertFalse(near((540, 1382), (255, 255, 255)))  # not at the blur layout's 72%
+
 
 class PauseResumeCancel(unittest.TestCase):
     def test_paused_render_makes_no_progress_then_finishes_after_resume(self):

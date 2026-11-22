@@ -83,21 +83,36 @@ def card_mask_expr() -> str:
     return "255*" + "*".join(tests)
 
 
-def filter_graph(box: Box) -> str:
-    """Blurred cover background + center half of the frame + enlarged, card-shaped health bar."""
+def filter_graph(box: Box, cam: Box | None = None) -> str:
+    """Blurred cover background + center half of the frame + enlarged, card-shaped health bar.
+    With a cam box (the webcam's spot in the frame): the cam fills the top, the center of the gameplay below it."""
     x, y, w, h = box
+    if cam:
+        cx, cy, cw, ch = cam
+        layout = (
+            f"[a]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
+            "scale=1080:608:force_original_aspect_ratio=increase,crop=1080:608[cam];"
+            "[b]crop=ih*1080/1312:ih,scale=1080:1312[game];"
+            "[cam][game]vstack,setsar=1[v];"
+        )
+        bar_at = 0.83
+    else:
+        layout = (
+            "[a]crop=ih*9/16:ih,scale=270:480,boxblur=4:2,scale=1080:1920[bg];"
+            "[b]crop=iw/2:ih,scale=1080:-2[mid];"
+            "[bg][mid]overlay=0:(H-h)/2[v];"
+        )
+        bar_at = 0.72
     return (
         "[0:v]fps=60,format=yuv420p,split=3[a][b][c];"  # GPU decode gives nv12: odd crops break its chroma
-        "[a]crop=ih*9/16:ih,scale=270:480,boxblur=4:2,scale=1080:1920[bg];"
-        "[b]crop=iw/2:ih,scale=1080:-2[mid];"
+        + layout +
         f"[c]crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale=756:-2,split[hb][hbref];"
         # mask is drawn once (1 frame, 2x size for smooth edges), then looped and fitted to the bar
         f"nullsrc=s=1512x284,format=gray,geq=lum='{card_mask_expr()}',trim=end_frame=1,"
         "loop=loop=-1:size=1[m0];"
         "[m0][hbref]scale=rw:rh[m];"
         "[hb][m]alphamerge[card];"
-        "[bg][mid]overlay=0:(H-h)/2[v];"
-        "[v][card]overlay=(W-w)/2:H*0.72-h/2:shortest=1,format=yuv420p[out]"
+        f"[v][card]overlay=(W-w)/2:H*{bar_at}-h/2:shortest=1,format=yuv420p[out]"
     )
 
 
@@ -195,7 +210,7 @@ class Job:
     errors: IO[bytes]  # ffmpeg's stderr (a file, so a chatty ffmpeg can't block on a full pipe)
 
 
-def start(src: str | Path, box: Box) -> Job:
+def start(src: str | Path, box: Box, cam: Box | None = None) -> Job:
     """Start rendering src to <src folder>/vertical/<name>_vertical.mp4 at idle priority. Never touches src."""
     src = Path(src)
     dst = free_path(output_path(src))
@@ -204,7 +219,7 @@ def start(src: str | Path, box: Box) -> Job:
     enc = detect_encoder()
     cmd = [
         ffmpeg(), "-v", "error", "-nostdin", "-y", "-hwaccel", "d3d11va", *INPUT_ALLOW, "-i", str(src),
-        "-filter_complex", filter_graph(box), "-map", "[out]", "-map", "0:a:0?",
+        "-filter_complex", filter_graph(box, cam), "-map", "[out]", "-map", "0:a:0?",
         "-c:v", enc, *ENCODER_ARGS.get(enc, []), "-b:v", "20M", "-maxrate", "30M", "-bufsize", "40M",
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4", str(part),
     ]
@@ -265,12 +280,12 @@ def render(src: str | Path, box: Box) -> Path:
     return finish(start(src, box))
 
 
-def preview(frame: Image.Image, box: Box) -> Image.Image:
+def preview(frame: Image.Image, box: Box, cam: Box | None = None) -> Image.Image:
     """One 1080x1920 frame of the vertical layout made from a screenshot, with the same filter graph."""
     with tempfile.TemporaryDirectory() as tmp:
         src, out = Path(tmp) / "frame.png", Path(tmp) / "preview.png"
         frame.convert("RGB").save(src)
-        subprocess.run([ffmpeg(), "-v", "error", "-i", str(src), "-filter_complex", filter_graph(box),
+        subprocess.run([ffmpeg(), "-v", "error", "-i", str(src), "-filter_complex", filter_graph(box, cam),
                         "-map", "[out]", "-frames:v", "1", str(out)],
                        check=True, capture_output=True, creationflags=NO_WINDOW)
         with Image.open(out) as img:
