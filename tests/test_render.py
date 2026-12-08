@@ -1,5 +1,6 @@
 import ctypes
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -196,6 +197,38 @@ class Preview(unittest.TestCase):
         for y in (0, 1, 2, 577, 578, 579):
             r, g, b = frame.getpixel((100, y))
             self.assertTrue(r < 60 and b > 190, f"row {y} is {(r, g, b)}, not the cam's blue")
+
+    def test_cam_section_has_no_stripe_when_the_cam_starts_on_an_odd_column(self):
+        shot = Image.new("RGB", (2560, 1440), (255, 0, 0))
+        ImageDraw.Draw(shot).rectangle([1921, 465, 2559, 824], fill=(0, 0, 255))
+        frame = cam_preview(shot, (1921 / 2560, 0.3233, 639 / 2560, 0.25))
+        for x in (0, 1, 2, 3, 1077, 1078, 1079):
+            r, g, b = frame.getpixel((x, 290))
+            self.assertTrue(r < 60 and b > 190, f"column {x} is {(r, g, b)}, not the cam's blue")
+
+    def test_broken_mask_file_gives_plain_rectangles_not_a_failed_render(self):
+        for data in (b"", b"not a png at all", b"\x89PNG\r\n\x1a\n\x00\x00"):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "hud_mask.png"
+                path.write_bytes(data)
+                with mock.patch.object(render, "HUD_MASK", path):
+                    frame = render.preview(replay_shot(), box_for_res(2200, 1440), (0.75, 0.3, 0.25, 0.25))
+                self.assertTrue(all(c > 200 for c in frame.convert("RGB").getpixel((540, 1587))), data)
+
+    def test_mask_path_with_percent_d_is_one_file_not_a_numbered_sequence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "a%dz"
+            folder.mkdir()
+            with mock.patch.object(render, "HUD_MASK", fake_mask(folder, 0)):
+                frame = render.preview(replay_shot(), box_for_res(2200, 1440), (0.75, 0.3, 0.25, 0.25))
+        self.assertFalse(all(c > 200 for c in frame.convert("RGB").getpixel((540, 1587))))  # mask applied
+
+    def test_relative_mask_path_is_never_used(self):
+        # no APPDATA makes the path relative: ffmpeg would read whatever sits in the current folder
+        with tempfile.TemporaryDirectory() as tmp:
+            relative = Path(os.path.relpath(fake_mask(tmp, 255)))
+            with mock.patch.object(render, "HUD_MASK", relative):
+                self.assertEqual(render.mask_input((0.75, 0.3, 0.25, 0.25)), [])
 
     def test_cam_has_no_snow_flakes(self):
         shot = Image.new("RGB", (2560, 1440), (90, 90, 90))

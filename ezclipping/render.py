@@ -121,10 +121,12 @@ def cam_graph(cam: Box, masked: bool) -> str:
         "[0:v]fps=60,format=yuv420p,split=4[a][b][c][d];"  # GPU decode gives nv12: odd crops break its chroma
         "[a]scale=64:36:flags=area,scale=160:90:flags=bicubic,scale=-2:1920,crop=1080:1920[bg];"
         f"[b]{_crop(460, 0, 1640, 1440)},scale=1080:948[game];"
-        # SE.Live crops 20 and 29 of the cam's 1080 rows. Snow: swap pixels much brighter than their area's median
-        f"[c]crop=iw*{cw}:ih*{ch * 1031 / 1080:.6f}:iw*{cx}:ih*{cy + ch * 20 / 1080:.6f},format=gbrp,"
+        # SE.Live crops 20 and 29 of the cam's 1080 rows; 4 px in at the sides, as crop rounds x down to even.
+        # Snow: swap pixels much brighter than their area's median for the median. median leaves its last
+        # columns black unless the width is a multiple of 16, hence 640.
+        f"[c]crop=iw*{cw}-8:ih*{ch * 1031 / 1080:.6f}:iw*{cx}+4:ih*{cy + ch * 20 / 1080:.6f},scale=640:-2,format=gbrp,"
         "split[co][cq];[cq]median=radius=2[cm];[co][cm]blend=all_expr='if(gt(A,B+12),B,A)',"
-        "format=yuv420p,scale=1080:580[cam];"
+        "format=yuv420p,scale=1080:580:force_original_aspect_ratio=increase,crop=1080:580[cam];"
         + hud + pieces +
         "[bg][game]overlay=0:580[v0];" + stack + f"[{last}]format=yuv420p[out]"
     )
@@ -252,10 +254,18 @@ def mask_input(cam: Box | None) -> list[str]:
     """ffmpeg input 1: the HUD mask traced in OBS, when the cam layout is on and the file is there."""
     if not cam:
         return []
-    if not HUD_MASK.is_file():
-        log.warning("No HUD mask at %s: the HUD pieces are plain rectangles", HUD_MASK)
+    try:
+        if not HUD_MASK.is_absolute():  # no APPDATA: never read whatever sits in the current folder
+            raise OSError("not an absolute path")
+        with Image.open(HUD_MASK) as img:
+            if img.format != "PNG":
+                raise OSError(f"{img.format} file, not a PNG")
+            img.verify()  # missing, empty or half-written: plain rectangles beat failing every clip
+    except (OSError, SyntaxError, Image.DecompressionBombError) as e:
+        log.warning("No usable HUD mask at %s (%s): the HUD pieces are plain rectangles", HUD_MASK, e)
         return []
-    return ["-protocol_whitelist", "file", "-format_whitelist", "image2,png_pipe", "-i", str(HUD_MASK)]
+    # png_pipe reads exactly this one file: image2 would take a %d in the path as a numbered sequence
+    return ["-protocol_whitelist", "file", "-f", "png_pipe", "-i", str(HUD_MASK)]
 
 
 def start(src: str | Path, box: Box, cam: Box | None = None) -> Job:
@@ -347,5 +357,5 @@ if __name__ == "__main__":
     # python -m ezclipping.render <replay> [in-game WxH, default 2200x1440]
     res = sys.argv[2] if len(sys.argv) > 2 else "2200x1440"
     gw, gh = map(int, res.lower().split("x"))
-    start = time.perf_counter()
-    print(render(sys.argv[1], box_for_res(gw, gh)), f"{time.perf_counter() - start:.1f}s")
+    t0 = time.perf_counter()
+    print(render(sys.argv[1], box_for_res(gw, gh)), f"{time.perf_counter() - t0:.1f}s")
