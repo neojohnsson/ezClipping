@@ -2,6 +2,7 @@
 
 import ctypes
 import functools
+import logging
 import os
 import subprocess
 import sys
@@ -15,6 +16,8 @@ from typing import IO
 from PIL import Image
 
 from ezclipping.hud import Box, box_for_res
+
+log = logging.getLogger("ezclipping")
 
 WINGET_INSTALL = ["install", "--id", "Gyan.FFmpeg.Essentials", "-e", "--source", "winget",
                   "--accept-package-agreements", "--accept-source-agreements"]
@@ -72,6 +75,19 @@ def _open(pid: int, access: int) -> int:
     return handle
 
 
+# Your SE.Live "Vertical" scene, copied from OBS: HUD pieces as (x, y, w, h in the 2560x1440 canvas),
+# (w, h out), (x, y out). The first four are drawn under the cam, the last two over its bottom edge.
+# ponytail: a copy, not read from SE.Live, so moving things in OBS needs these numbers updated.
+SELIVE_HUD = [
+    ((2005, 1290, 500, 130), (440, 114), (624, 1391)),  # weapons
+    ((60, 1290, 530, 100), (716, 135), (182, 1520)),  # own health bar
+    ((60, 1096, 360, 68), (450, 85), (315, 1649)),  # teammate 1
+    ((60, 1172, 360, 68), (450, 85), (315, 1730)),  # teammate 2
+    ((1925, 100, 450, 50), (562, 62), (147, 557)),  # kills / assists / damage
+    ((2400, 0, 145, 155), (182, 194), (764, 432)),  # rank badge
+]
+HUD_MASK = Path(os.environ.get("APPDATA", "")) / "obs-studio" / "vertical-masks" / "hud_mask.png"  # traced in OBS
+
 # Outline of the health-bar card inside its box (fractions), clockwise. Angled ends, flat top/bottom.
 CARD = [(0.043, 0.073), (0.914, 0.073), (0.996, 0.81), (0.969, 0.948), (0.094, 0.948), (0.008, 0.25)]
 
@@ -83,26 +99,48 @@ def card_mask_expr() -> str:
     return "255*" + "*".join(tests)
 
 
-def filter_graph(box: Box, cam: Box | None = None) -> str:
+def _crop(x: float, y: float, w: float, h: float) -> str:
+    """crop for a box given in pixels of the 2560x1440 OBS canvas, as fractions so any replay size works."""
+    return f"crop=iw*{w / 2560:.6f}:ih*{h / 1440:.6f}:iw*{x / 2560:.6f}:ih*{y / 1440:.6f}"
+
+
+def cam_graph(cam: Box, masked: bool) -> str:
+    """The SE.Live 'Vertical' scene: blurred cover background, cam on top (no snow), gameplay below it, traced
+    HUD pieces. masked: input 1 is the HUD mask, else the pieces are plain rectangles."""
+    cx, cy, cw, ch = cam
+    pieces = "".join(f"[h{i}]{_crop(*src)},scale={w}:{h}[p{i}];" for i, (src, (w, h), _) in enumerate(SELIVE_HUD))
+    split = "split=6" + "".join(f"[h{i}]" for i in range(6)) + ";"
+    hud = ("[d]split[dref][dimg];[1:v]format=rgba,alphaextract,loop=loop=-1:size=1[m0];[m0][dref]scale=rw:rh[m];"
+           f"[dimg][m]alphamerge,{split}") if masked else f"[d]{split}"
+    stack, last = "", "v0"
+    for name, (x, y) in [*[(f"p{i}", SELIVE_HUD[i][2]) for i in range(4)], ("cam", (0, 0)),
+                         *[(f"p{i}", SELIVE_HUD[i][2]) for i in (4, 5)]]:
+        stack += f"[{last}][{name}]overlay={x}:{y}:shortest=1[{name}o];"
+        last = f"{name}o"
+    return (
+        "[0:v]fps=60,format=yuv420p,split=4[a][b][c][d];"  # GPU decode gives nv12: odd crops break its chroma
+        "[a]scale=64:36:flags=area,scale=160:90:flags=bicubic,scale=-2:1920,crop=1080:1920[bg];"
+        f"[b]{_crop(460, 0, 1640, 1440)},scale=1080:948[game];"
+        # SE.Live crops 20 and 29 of the cam's 1080 rows. Snow: swap pixels much brighter than their area's median
+        f"[c]crop=iw*{cw}:ih*{ch * 1031 / 1080:.6f}:iw*{cx}:ih*{cy + ch * 20 / 1080:.6f},format=gbrp,"
+        "split[co][cq];[cq]median=radius=2[cm];[co][cm]blend=all_expr='if(gt(A,B+12),B,A)',"
+        "format=yuv420p,scale=1080:580[cam];"
+        + hud + pieces +
+        "[bg][game]overlay=0:580[v0];" + stack + f"[{last}]format=yuv420p[out]"
+    )
+
+
+def filter_graph(box: Box, cam: Box | None = None, masked: bool = False) -> str:
     """Blurred cover background + center half of the frame + enlarged, card-shaped health bar.
-    With a cam box (the webcam's spot in the frame): the cam fills the top, the center of the gameplay below it."""
-    x, y, w, h = box
+    With a cam box (the webcam's spot in the frame): your SE.Live vertical layout instead, see cam_graph."""
     if cam:
-        cx, cy, cw, ch = cam
-        layout = (  # 4 px inside the cam: crop rounds to even rows, and OBS's cam edge can sit on a half pixel
-            f"[a]crop=iw*{cw}-8:ih*{ch}-8:iw*{cx}+4:ih*{cy}+4,"
-            "scale=1080:608:force_original_aspect_ratio=increase,crop=1080:608[cam];"
-            "[b]crop=ih*1080/1312:ih,scale=1080:1312[game];"
-            "[cam][game]vstack,setsar=1[v];"
-        )
-        bar_at = 0.83
-    else:
-        layout = (
-            "[a]crop=ih*9/16:ih,scale=270:480,boxblur=4:2,scale=1080:1920[bg];"
-            "[b]crop=iw/2:ih,scale=1080:-2[mid];"
-            "[bg][mid]overlay=0:(H-h)/2[v];"
-        )
-        bar_at = 0.72
+        return cam_graph(cam, masked)
+    x, y, w, h = box
+    layout = (
+        "[a]crop=ih*9/16:ih,scale=270:480,boxblur=4:2,scale=1080:1920[bg];"
+        "[b]crop=iw/2:ih,scale=1080:-2[mid];"
+        "[bg][mid]overlay=0:(H-h)/2[v];"
+    )
     return (
         "[0:v]fps=60,format=yuv420p,split=3[a][b][c];"  # GPU decode gives nv12: odd crops break its chroma
         + layout +
@@ -112,7 +150,7 @@ def filter_graph(box: Box, cam: Box | None = None) -> str:
         "loop=loop=-1:size=1[m0];"
         "[m0][hbref]scale=rw:rh[m];"
         "[hb][m]alphamerge[card];"
-        f"[v][card]overlay=(W-w)/2:H*{bar_at}-h/2:shortest=1,format=yuv420p[out]"
+        "[v][card]overlay=(W-w)/2:H*0.72-h/2:shortest=1,format=yuv420p[out]"
     )
 
 
@@ -210,6 +248,16 @@ class Job:
     errors: IO[bytes]  # ffmpeg's stderr (a file, so a chatty ffmpeg can't block on a full pipe)
 
 
+def mask_input(cam: Box | None) -> list[str]:
+    """ffmpeg input 1: the HUD mask traced in OBS, when the cam layout is on and the file is there."""
+    if not cam:
+        return []
+    if not HUD_MASK.is_file():
+        log.warning("No HUD mask at %s: the HUD pieces are plain rectangles", HUD_MASK)
+        return []
+    return ["-protocol_whitelist", "file", "-format_whitelist", "image2,png_pipe", "-i", str(HUD_MASK)]
+
+
 def start(src: str | Path, box: Box, cam: Box | None = None) -> Job:
     """Start rendering src to <src folder>/vertical/<name>_vertical.mp4 at idle priority. Never touches src."""
     src = Path(src)
@@ -217,9 +265,10 @@ def start(src: str | Path, box: Box, cam: Box | None = None) -> Job:
     dst.parent.mkdir(exist_ok=True)
     part = dst.with_suffix(".part.mp4")
     enc = detect_encoder()
+    mask = mask_input(cam)
     cmd = [
-        ffmpeg(), "-v", "error", "-nostdin", "-y", "-hwaccel", "d3d11va", *INPUT_ALLOW, "-i", str(src),
-        "-filter_complex", filter_graph(box, cam), "-map", "[out]", "-map", "0:a:0?",
+        ffmpeg(), "-v", "error", "-nostdin", "-y", "-hwaccel", "d3d11va", *INPUT_ALLOW, "-i", str(src), *mask,
+        "-filter_complex", filter_graph(box, cam, bool(mask)), "-map", "[out]", "-map", "0:a:0?",
         "-c:v", enc, *ENCODER_ARGS.get(enc, []), "-b:v", "20M", "-maxrate", "30M", "-bufsize", "40M",
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4", str(part),
     ]
@@ -276,8 +325,8 @@ def resume(job: Job) -> None:
     _nt("NtResumeProcess", job)
 
 
-def render(src: str | Path, box: Box) -> Path:
-    return finish(start(src, box))
+def render(src: str | Path, box: Box, cam: Box | None = None) -> Path:
+    return finish(start(src, box, cam))
 
 
 def preview(frame: Image.Image, box: Box, cam: Box | None = None) -> Image.Image:
@@ -285,8 +334,10 @@ def preview(frame: Image.Image, box: Box, cam: Box | None = None) -> Image.Image
     with tempfile.TemporaryDirectory() as tmp:
         src, out = Path(tmp) / "frame.png", Path(tmp) / "preview.png"
         frame.convert("RGB").save(src)
-        subprocess.run([ffmpeg(), "-v", "error", "-i", str(src), "-filter_complex", filter_graph(box, cam),
-                        "-map", "[out]", "-frames:v", "1", str(out)],
+        mask = mask_input(cam)
+        subprocess.run([ffmpeg(), "-v", "error", "-i", str(src), *mask,
+                        "-filter_complex", filter_graph(box, cam, bool(mask)), "-map", "[out]", "-frames:v", "1",
+                        str(out)],
                        check=True, capture_output=True, creationflags=NO_WINDOW)
         with Image.open(out) as img:
             return img.copy()

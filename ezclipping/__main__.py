@@ -32,7 +32,7 @@ DEFAULTS = {
     "password": None,
     "game_res": [1920, 1080],  # in-game resolution, decides where the health bar is
     "box": None,  # calibrated health-bar box (fractions), overrides game_res
-    "cam": None,  # webcam box (fractions): cam on top instead of the blur. Hand-edited only, not in Settings
+    "cam": None,  # webcam box (fractions): the SE.Live vertical layout instead of the blur. Hand-edited only
     "clip_key": None,  # Windows virtual-key code of the clip button, e.g. 5 = mouse back button
     "beep": True,  # short sound when a replay is saved
     "auto_replay_buffer": True,  # start OBS's replay buffer when we connect

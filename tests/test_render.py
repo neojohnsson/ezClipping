@@ -43,6 +43,26 @@ def make_replay(folder: Path, w: int, h: int, seconds: float) -> Path:
     return replay
 
 
+def replay_shot() -> Image.Image:
+    with tempfile.TemporaryDirectory() as tmp:
+        make_replay(Path(tmp), 2560, 1440, 0.1)
+        with Image.open(Path(tmp) / "src.png") as img:
+            return img.copy()  # don't keep the file open: Windows can't delete the temp dir then
+
+
+def fake_mask(folder: Path, alpha: int | None) -> Path:
+    """A test HUD mask (never the real one in OBS's folder). None = no file."""
+    path = Path(folder) / "hud_mask.png"
+    if alpha is not None:
+        Image.new("RGBA", (2560, 1440), (255, 255, 255, alpha)).save(path)
+    return path
+
+
+def cam_preview(shot: Image.Image, cam=(0.75, 0.3, 0.25, 0.25), mask_alpha: int | None = None) -> Image.Image:
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(render, "HUD_MASK", fake_mask(tmp, mask_alpha)):
+        return render.preview(shot, box_for_res(2200, 1440), cam).convert("RGB")
+
+
 class BoxForRes(unittest.TestCase):
     def test_measured_box_for_stretched_2200x1440(self):
         x, y, w, h = box_for_res(2200, 1440)
@@ -145,31 +165,42 @@ class Preview(unittest.TestCase):
         self.assertTrue(all(abs(c - 255) < 70 for c in frame.getpixel((540, 1382))))  # health bar overlay
         self.assertTrue(all(abs(a - b) < 70 for a, b in zip(frame.getpixel((270, 960)), (255, 0, 0))))  # gameplay
 
-    def test_cam_layout_puts_cam_on_top_gameplay_below_bar_at_83_percent(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_replay(Path(tmp), 2560, 1440, 0.1)
-            with Image.open(Path(tmp) / "src.png") as img:
-                shot = img.copy()
-        frame = render.preview(shot, box_for_res(2200, 1440), (0.75, 0.3, 0.25, 0.25)).convert("RGB")
+    def test_cam_layout_is_the_selive_vertical_scene(self):
+        frame = cam_preview(replay_shot(), mask_alpha=255)
 
         def near(xy, color):
             return all(abs(a - b) < 70 for a, b in zip(frame.getpixel(xy), color))
 
         self.assertEqual(frame.size, (1080, 1920))
-        self.assertTrue(near((200, 300), (0, 0, 255)))  # cam box sits in the blue half: whole top is blue
-        self.assertTrue(near((200, 1000), (255, 0, 0)))  # gameplay below: left of center -> red
-        self.assertTrue(near((900, 1000), (0, 0, 255)))  # right of center -> blue
-        self.assertTrue(near((540, 1594), (255, 255, 255)))  # health bar at 83%
-        self.assertFalse(near((540, 1382), (255, 255, 255)))  # not at the blur layout's 72%
+        self.assertTrue(near((100, 300), (0, 0, 255)))  # cam box sits in the blue half: whole top 580 is blue
+        self.assertTrue(near((100, 590), (0, 255, 0)))  # gameplay starts at y 580 with the frame's top band
+        self.assertTrue(near((300, 1000), (255, 0, 0)))  # 460-2100 of 2560: left of the frame's center -> red
+        self.assertTrue(near((800, 1000), (0, 0, 255)))  # right of it -> blue
+        self.assertTrue(near((100, 1515), (255, 255, 0)))  # gameplay ends at y 1528 with the bottom band
+        self.assertFalse(near((100, 1545), (255, 255, 0)))  # blurred bg below it
+        self.assertTrue(near((540, 1587), (255, 255, 255)))  # own health bar, 716 wide at y 1520
+
+    def test_cam_layout_hud_is_cut_out_by_the_obs_mask(self):
+        def health_is_white(alpha):
+            return all(c > 200 for c in cam_preview(replay_shot(), mask_alpha=alpha).getpixel((540, 1587)))
+
+        self.assertFalse(health_is_white(0))  # mask hides it
+        self.assertTrue(health_is_white(255))
+        self.assertTrue(health_is_white(None))  # no mask file: plain rectangles
 
     def test_cam_section_has_no_stripe_of_what_is_around_the_cam(self):
         # OBS puts a cam at y 465.5 on rows 465-824: odd, and ffmpeg's crop rounds to even rows
         shot = Image.new("RGB", (2560, 1440), (255, 0, 0))
         ImageDraw.Draw(shot).rectangle([1920, 465, 2559, 824], fill=(0, 0, 255))
-        frame = render.preview(shot, box_for_res(2200, 1440), (0.75, 0.3233, 0.25, 0.25)).convert("RGB")
-        for y in (0, 1, 2, 605, 606, 607):
-            r, g, b = frame.getpixel((540, y))
+        frame = cam_preview(shot, (0.75, 0.3233, 0.25, 0.25))
+        for y in (0, 1, 2, 577, 578, 579):
+            r, g, b = frame.getpixel((100, y))
             self.assertTrue(r < 60 and b > 190, f"row {y} is {(r, g, b)}, not the cam's blue")
+
+    def test_cam_has_no_snow_flakes(self):
+        shot = Image.new("RGB", (2560, 1440), (90, 90, 90))
+        ImageDraw.Draw(shot).rectangle([2239, 643, 2241, 645], fill=(255, 255, 255))  # 3 px flake mid-cam
+        self.assertLess(max(cam_preview(shot, (0.75, 0.3233, 0.25, 0.25)).getpixel((540, 290))), 130)
 
 
 class PauseResumeCancel(unittest.TestCase):
@@ -242,6 +273,17 @@ class RenderOddSizes(unittest.TestCase):
             info = probe(out)
         video = next(s for s in info["streams"] if s["codec_type"] == "video")
         self.assertEqual((video["codec_name"], video["width"], video["height"]), ("h264", 1080, 1920))
+        self.assertAlmostEqual(float(info["format"]["duration"]), 0.5, delta=0.1)
+
+    def test_cam_layout_with_mask_renders_a_whole_clip(self):
+        # the mask is one looped image: the clip must still end when the replay does
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(render, "HUD_MASK", fake_mask(tmp, 255)):
+            out = render.render(make_replay(Path(tmp), 2560, 1440, 0.5), box_for_res(2200, 1440),
+                                (0.75, 0.3233, 0.25, 0.25))
+            info = probe(out)
+        video = next(s for s in info["streams"] if s["codec_type"] == "video")
+        self.assertEqual((video["width"], video["height"]), (1080, 1920))
         self.assertAlmostEqual(float(info["format"]["duration"]), 0.5, delta=0.1)
 
     def test_1080p_source_renders(self):
