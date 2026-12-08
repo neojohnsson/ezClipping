@@ -120,7 +120,9 @@ def cam_graph(cam: Box, masked: bool) -> str:
     return (
         "[0:v]fps=60,format=yuv420p,split=4[a][b][c][d];"  # GPU decode gives nv12: odd crops break its chroma
         "[a]scale=64:36:flags=area,scale=160:90:flags=bicubic,scale=-2:1920,crop=1080:1920[bg];"
-        f"[b]{_crop(460, 0, 1640, 1440)},scale=1080:948[game];"
+        # SE.Live shows 460-2100, but the replay has the cam and chat from x 1920: the widest centered crop
+        # left of them, at the same 1080x948
+        f"[b]{_crop(640, 158, 1280, 1124)},scale=1080:948[game];"
         # SE.Live crops 20 and 29 of the cam's 1080 rows; 4 px in at the sides, as crop rounds x down to even.
         # Snow: swap pixels much brighter than their area's median for the median. median leaves its last
         # columns black unless the width is a multiple of 16, hence 640.

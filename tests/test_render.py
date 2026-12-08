@@ -167,17 +167,27 @@ class Preview(unittest.TestCase):
         self.assertTrue(all(abs(a - b) < 70 for a, b in zip(frame.getpixel((270, 960)), (255, 0, 0))))  # gameplay
 
     def test_cam_layout_is_the_selive_vertical_scene(self):
-        frame = cam_preview(replay_shot(), mask_alpha=255)
+        # replay: cam and chat on the right (green from x 1920), game red | blue around the center, bands at
+        # rows 158-199 (cyan) and 1240-1281 (yellow), own health bar white
+        shot = Image.new("RGB", (2560, 1440), (255, 0, 0))
+        draw = ImageDraw.Draw(shot)
+        draw.rectangle([1280, 0, 1919, 1439], fill=(0, 0, 255))
+        draw.rectangle([0, 158, 1919, 199], fill=(0, 255, 255))
+        draw.rectangle([0, 1240, 1919, 1281], fill=(255, 255, 0))
+        draw.rectangle([1920, 0, 2559, 1439], fill=(0, 255, 0))
+        draw.rectangle([60, 1290, 589, 1389], fill=(255, 255, 255))
+        frame = cam_preview(shot, mask_alpha=255)
 
         def near(xy, color):
             return all(abs(a - b) < 70 for a, b in zip(frame.getpixel(xy), color))
 
         self.assertEqual(frame.size, (1080, 1920))
-        self.assertTrue(near((100, 300), (0, 0, 255)))  # cam box sits in the blue half: whole top 580 is blue
-        self.assertTrue(near((100, 590), (0, 255, 0)))  # gameplay starts at y 580 with the frame's top band
-        self.assertTrue(near((300, 1000), (255, 0, 0)))  # 460-2100 of 2560: left of the frame's center -> red
-        self.assertTrue(near((800, 1000), (0, 0, 255)))  # right of it -> blue
-        self.assertTrue(near((100, 1515), (255, 255, 0)))  # gameplay ends at y 1528 with the bottom band
+        self.assertTrue(near((100, 300), (0, 255, 0)))  # cam on top, 580 tall
+        self.assertTrue(near((100, 590), (0, 255, 255)))  # gameplay starts at y 580 with frame row 158
+        self.assertTrue(near((300, 1000), (255, 0, 0)))  # 640-1920 of 2560: crosshair stays in the middle
+        self.assertTrue(near((800, 1000), (0, 0, 255)))
+        self.assertTrue(near((1075, 1000), (0, 0, 255)))  # stops where the cam and chat start: no strip of them
+        self.assertTrue(near((100, 1515), (255, 255, 0)))  # gameplay ends at y 1528 with frame row 1281
         self.assertFalse(near((100, 1545), (255, 255, 0)))  # blurred bg below it
         self.assertTrue(near((540, 1587), (255, 255, 255)))  # own health bar, 716 wide at y 1520
 
